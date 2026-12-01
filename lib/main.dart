@@ -66,8 +66,6 @@ class HomeShell extends ConsumerStatefulWidget {
 }
 
 class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserver {
-  int _tabIndex = 0;
-
   @override
   void initState() {
     super.initState();
@@ -223,7 +221,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
         ],
       ),
       body: IndexedStack(
-        index: _tabIndex,
+        index: state.activeTabIndex,
         children: const [
           DiscoveryTab(),
           SearchTab(),
@@ -231,8 +229,9 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
         ],
       ),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: _tabIndex,
-        onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
+        selectedIndex: state.activeTabIndex,
+        onDestinationSelected: (idx) =>
+            ref.read(appControllerProvider.notifier).setActiveTab(idx),
         destinations: [
           NavigationDestination(
             icon: const Icon(Icons.auto_awesome_outlined),

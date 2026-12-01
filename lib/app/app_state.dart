@@ -64,6 +64,9 @@ class AppControllerState {
     this.recentShownLabels = const [],
     this.releaseNotificationsEnabled = true,
     this.recentDigitalReleases = const [],
+    this.activeTabIndex = 0,
+    this.activeDiscoveryRequest,
+    this.discoveryRevision = 0,
   });
 
   final bool initialized;
@@ -97,6 +100,9 @@ class AppControllerState {
   final List<String> recentShownLabels;
   final bool releaseNotificationsEnabled;
   final List<DigitalReleaseMatch> recentDigitalReleases;
+  final int activeTabIndex;
+  final DiscoveryRequest? activeDiscoveryRequest;
+  final int discoveryRevision;
 
   UserProfile get activeProfile {
     for (final p in profiles) {
@@ -159,6 +165,9 @@ class AppControllerState {
     List<String>? recentShownLabels,
     bool? releaseNotificationsEnabled,
     List<DigitalReleaseMatch>? recentDigitalReleases,
+    int? activeTabIndex,
+    DiscoveryRequest? activeDiscoveryRequest,
+    int? discoveryRevision,
   }) {
     return AppControllerState(
       initialized: initialized ?? this.initialized,
@@ -194,6 +203,10 @@ class AppControllerState {
           releaseNotificationsEnabled ?? this.releaseNotificationsEnabled,
       recentDigitalReleases:
           recentDigitalReleases ?? this.recentDigitalReleases,
+      activeTabIndex: activeTabIndex ?? this.activeTabIndex,
+      activeDiscoveryRequest:
+          activeDiscoveryRequest ?? this.activeDiscoveryRequest,
+      discoveryRevision: discoveryRevision ?? this.discoveryRevision,
     );
   }
 }
@@ -956,6 +969,44 @@ class AppController extends Notifier<AppControllerState> {
     _discoverPageByProfile.clear();
   }
 
+  void setActiveTab(int index) {
+    if (index < 0 || index > 2 || state.activeTabIndex == index) return;
+    state = state.copyWith(activeTabIndex: index);
+  }
+
+  Future<void> findSimilarTo({
+    required MediaType mediaType,
+    required int tmdbId,
+    required String title,
+    String originalTitle = '',
+    int? year,
+  }) async {
+    final cleanTitle =
+        title.trim().isNotEmpty ? title.trim() : originalTitle.trim();
+    if (cleanTitle.isEmpty) return;
+    final titleWithYear =
+        year != null && year > 0 ? '$cleanTitle ($year)' : cleanTitle;
+    final prompt = state.strings.t('similar_to_prompt', {'title': titleWithYear});
+    final request = DiscoveryRequest(
+      prompt: prompt,
+      preset: null,
+      mediaTypeFilter: mediaType,
+      similarToKey: MediaKey(mediaType, tmdbId),
+      similarToTitle: cleanTitle,
+      similarToOriginalTitle: originalTitle.trim(),
+      similarToYear: year,
+    );
+    state = state.copyWith(
+      activeTabIndex: 0,
+      activeDiscoveryRequest: request,
+      discoveryRevision: state.discoveryRevision + 1,
+      recommendations: const [],
+      lastDiscoveryError: '',
+      lastFallbackReason: '',
+    );
+    await runDiscovery(request);
+  }
+
   Future<void> runDiscovery(DiscoveryRequest request) async {
     if (state.tmdbKey.trim().isEmpty) return;
     final targetProfile = state.activeProfile;
@@ -964,8 +1015,8 @@ class AppController extends Notifier<AppControllerState> {
     final prevIds = _recentIdsByProfile[targetPid] ?? state.recentShownIds;
     final prevLabels =
         _recentLabelsByProfile[targetPid] ?? state.recentShownLabels;
-    final isFreshPrompt =
-        !request.different && request.prompt.trim().isNotEmpty;
+    final isFreshPrompt = !request.different &&
+        (request.prompt.trim().isNotEmpty || request.isSimilarMode);
     final recentIdsForCall = isFreshPrompt ? const <String>{} : prevIds;
     final page = request.different
         ? ((_discoverPageByProfile[targetPid] ?? 1) + 1)
@@ -990,6 +1041,10 @@ class AppController extends Notifier<AppControllerState> {
           maxMinutes: request.maxMinutes,
           guestMode: request.guestMode || state.guestEvening,
           different: request.different,
+          similarToKey: request.similarToKey,
+          similarToTitle: request.similarToTitle,
+          similarToOriginalTitle: request.similarToOriginalTitle,
+          similarToYear: request.similarToYear,
         ),
         profile: targetProfile,
         library: targetLibrary,

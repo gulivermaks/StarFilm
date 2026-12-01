@@ -18,6 +18,7 @@ import 'package:starfilm/core/security/secret_store.dart';
 import 'package:starfilm/features/cloud_sync/firebase_sync_adapter.dart';
 import 'package:starfilm/features/details/details_sheet.dart';
 import 'package:starfilm/features/discovery/discovery_service.dart';
+import 'package:starfilm/features/discovery/discovery_tab.dart';
 import 'package:starfilm/features/discovery/gemini_client.dart';
 import 'package:starfilm/features/library/backup_codec.dart';
 import 'package:starfilm/features/library/library_repository.dart';
@@ -28,6 +29,7 @@ import 'package:starfilm/features/settings/settings_screen.dart';
 import 'package:starfilm/features/startv/startv_client.dart';
 import 'package:starfilm/features/startv/startv_models.dart';
 import 'package:starfilm/features/startv/startv_pairing_dialog.dart';
+import 'package:starfilm/main.dart';
 
 class _MemSecrets extends SecretStore {
   String tmdb = 'TMDB_OK';
@@ -398,6 +400,12 @@ void main() {
     );
     expect(find.text('Трейлер на ТВ'), findsOneWidget);
 
+    await tester.scrollUntilVisible(
+      find.text('Найти похожие'),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Найти похожие'), findsOneWidget);
     await tester.tap(find.text('Трейлер на ТВ'));
     await tester.pumpAndSettle();
     expect(trailerCalled, isTrue);
@@ -596,5 +604,173 @@ void main() {
     expect(formatted, contains('Що нового у StarFilm v0.11'));
     expect(formatted, contains('• Брендинг: оновлено docs/logo.png і логотип.'));
     expect(formatted, contains('• Синхронізація: оновлює installedPlayers.'));
+  });
+
+  testWidgets(
+      'MediaDetailsSheet Find similar closes sheet, switches to Discovery tab, and fetches taste-aware similar picks',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'starfilm_onboarding': true,
+      'starfilm_ui_lang': 'ru',
+    });
+    String? capturedGeminiBody;
+
+    final mock = MockClient((req) async {
+      if (req.url.host == 'api.tmdb.org') {
+        if (req.url.path == '/3/movie/27205') {
+          return http.Response.bytes(
+            utf8.encode(jsonEncode({
+              'id': 27205,
+              'title': 'Начало',
+              'original_title': 'Inception',
+              'overview': 'Сон внутри сна',
+            })),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (req.url.path == '/3/search/movie') {
+          return http.Response.bytes(
+            utf8.encode(jsonEncode({
+              'results': [
+                {
+                  'id': 11324,
+                  'title': 'Остров проклятых',
+                  'original_title': 'Shutter Island',
+                  'release_date': '2010-02-18',
+                  'genre_ids': [53, 18],
+                  'vote_average': 8.2,
+                },
+              ],
+            })),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('{"results":[]}', 200);
+      }
+      if (req.url.host == 'generativelanguage.googleapis.com' &&
+          req.url.path.contains(':generateContent')) {
+        capturedGeminiBody = req.body;
+        return http.Response.bytes(
+          utf8.encode(jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {
+                      'text': jsonEncode({
+                        'recommendations': [
+                          {
+                            'title': 'Остров проклятых',
+                            'original_title': 'Shutter Island',
+                            'year': 2010,
+                            'media_type': 'movie',
+                            'genre': 'Триллер',
+                            'reason': 'Запутанная психологическая загадка',
+                          },
+                        ],
+                      }),
+                    }
+                  ],
+                },
+              }
+            ],
+          })),
+          200,
+          headers: const {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response('{"models":[]}', 200);
+    });
+
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final secrets = _MemSecrets();
+    final services = _buildTestServices(db: db, mockHttp: mock, secrets: secrets);
+    await services.repo.ensureMainProfile();
+
+    final container = ProviderContainer(
+      overrides: [appServicesProvider.overrideWithValue(services)],
+    );
+    addTearDown(container.dispose);
+
+    await tester.runAsync(() async {
+      final n = container.read(appControllerProvider.notifier);
+      await n.bootstrap();
+      await n.setUiLanguage('ru');
+      await n.saveEntryAction(
+        mediaType: MediaType.movie,
+        tmdbId: 155,
+        title: 'Темный рыцарь',
+        originalTitle: 'The Dark Knight',
+        year: 2008,
+        genreIds: const [28, 80],
+        status: WatchStatus.watched,
+        userRating: 9,
+        sentiment: Sentiment.liked,
+      );
+      n.setActiveTab(1); // Start on Search tab
+    });
+
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    late BuildContext shellContext;
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: Builder(
+            builder: (ctx) {
+              shellContext = ctx;
+              return const HomeShell();
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(container.read(appControllerProvider).activeTabIndex, 1);
+
+    // Open MediaDetailsSheet from Search tab
+    MediaDetailsSheet.show(
+      shellContext,
+      mediaType: MediaType.movie,
+      tmdbId: 27205,
+      title: 'Начало',
+      originalTitle: 'Inception',
+      year: 2010,
+      genreIds: const [28, 878],
+    );
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await tester.scrollUntilVisible(
+      find.text('Найти похожие'),
+      120,
+      scrollable: find.byType(Scrollable).last,
+    );
+    expect(find.text('Найти похожие'), findsOneWidget);
+
+    await tester.tap(find.text('Найти похожие'));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(container.read(appControllerProvider).activeTabIndex, 0);
+    expect(find.text('Похожие на «Начало (2010)»'), findsOneWidget);
+    expect(capturedGeminiBody, contains('similarTo'));
+    expect(capturedGeminiBody, contains('The Dark Knight'));
+    expect(container.read(appControllerProvider).recommendations.map((r) => r.tmdbId), [11324]);
+    await tester.drag(
+      find.descendant(of: find.byType(DiscoveryTab), matching: find.byType(ListView)),
+      const Offset(0, -350),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Остров проклятых'), findsOneWidget);
   });
 }

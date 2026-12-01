@@ -1253,11 +1253,31 @@ class GeminiClient {
         .whereType<String>()
         .toList();
 
+    final favoriteGenreNames = (!request.guestMode && profile.preferences.personalized)
+        ? profile.preferences.favoriteGenres
+            .map((id) => kStandardGenres.where((g) => g.id == id).firstOrNull?.en)
+            .whereType<String>()
+            .toList()
+        : const <String>[];
+
     final doNotRecommend = <String>[];
+    if (request.isSimilarMode) {
+      final seedName = request.similarToOriginalTitle.trim().isNotEmpty
+          ? request.similarToOriginalTitle.trim()
+          : request.similarToTitle.trim();
+      if (seedName.isNotEmpty) {
+        final seedLabel =
+            request.similarToYear != null ? '$seedName (${request.similarToYear})' : seedName;
+        doNotRecommend.add(seedLabel);
+      }
+    }
     for (final entry in library) {
       if (!entry.isExcludedFromRecommendations) continue;
       final label = entry.originalTitle.isNotEmpty ? entry.originalTitle : entry.title;
-      doNotRecommend.add(entry.year != null ? '$label (${entry.year})' : label);
+      final formatted = entry.year != null ? '$label (${entry.year})' : label;
+      if (!doNotRecommend.contains(formatted)) {
+        doNotRecommend.add(formatted);
+      }
       if (doNotRecommend.length >= 80) break;
     }
 
@@ -1299,12 +1319,24 @@ class GeminiClient {
 
     return {
       'userQuery': request.prompt.trim(),
+      if (request.isSimilarMode)
+        'similarTo': {
+          'title': request.similarToTitle.trim(),
+          if (request.similarToOriginalTitle.trim().isNotEmpty)
+            'originalTitle': request.similarToOriginalTitle.trim(),
+          if (request.similarToYear != null) 'year': request.similarToYear,
+          'mediaType': (request.similarToKey?.mediaType ??
+                  request.mediaTypeFilter ??
+                  MediaType.movie)
+              .wireValue,
+        },
       'preset': request.preset?.id ?? '',
       'mediaType': request.mediaTypeFilter?.wireValue ?? 'all',
       'maxMinutes': effectiveMaxMinutes,
       'guestMode': request.guestMode,
       'different': request.different,
       'excludedGenres': excludedGenreNames,
+      if (favoriteGenreNames.isNotEmpty) 'favoriteGenres': favoriteGenreNames,
       if (tasteSample.isNotEmpty) 'preferences': tasteSample,
       if (doNotRecommend.isNotEmpty) 'doNotRecommend': doNotRecommend,
       if (recentShownLabels.isNotEmpty)
@@ -1326,11 +1358,14 @@ class GeminiClient {
     final runtimeRule = maxMinutes > 0
         ? '\n- Strictly recommend ONLY titles with runtime <= $maxMinutes minutes (exclude 2-hour+ films).'
         : '';
+    final focusRule = request.isSimilarMode
+        ? '- Recommend titles genuinely similar in tone, themes, atmosphere, or storytelling to similarTo, tailored to the user\'s preferences (ratings 8-10 and liked=true indicate favorites; 1-4 and disliked=true indicate what to avoid). NEVER recommend the similarTo title itself.'
+        : '- If userQuery names a specific movie, series, franchise, or phonetic/transliterated title (e.g. "стрит файтер" -> "Street Fighter"), put the exact matching titles from that franchise FIRST, followed by similar titles.\n- If preferences are provided, ratings 8-10 and liked=true indicate favorites, while 1-4 and disliked=true indicate poor matches.';
     return '''
 Recommend 12 real, existing movies or TV series matching the JSON context below.
 Rules:
 - Never invent fictional titles. Provide accurate original_title and release year.
-- If userQuery names a specific movie, series, franchise, or phonetic/transliterated title (e.g. "стрит файтер" -> "Street Fighter"), put the exact matching titles from that franchise FIRST, followed by similar titles.
+$focusRule
 - Never include anything from doNotRecommend, recentShown, or excludedGenres.$runtimeRule
 - Write title, genre, and a short spoiler-free reason (max 140 chars) in $langName.
 - If guestMode is true, ignore narrow personal preferences and focus on broad crowd-pleasing picks matching the request/preset.

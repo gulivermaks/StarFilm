@@ -51,6 +51,7 @@ class DiscoveryService {
     final excludedMediaKeys = <String>{
       for (final e in library)
         if (e.isExcludedFromRecommendations) e.keyString,
+      if (request.similarToKey != null) request.similarToKey!.value,
       ...recentShownIds,
     };
     final excludedGenres = profile.preferences.excludedGenres.toSet();
@@ -65,7 +66,8 @@ class DiscoveryService {
     final hasAnyAiKey = geminiApiKey.trim().isNotEmpty ||
         GeminiClient.parseKeyList(backupAiKey).isNotEmpty;
 
-    final shouldSearchPromptDirect = promptText.isNotEmpty &&
+    final shouldSearchPromptDirect = !request.isSimilarMode &&
+        promptText.isNotEmpty &&
         promptText.length <= 80 &&
         !request.different &&
         tmdbApiKey.trim().isNotEmpty;
@@ -279,17 +281,23 @@ class DiscoveryService {
       }
     }
 
-    // 4. Backfill using TMDB /recommendations for the matched title before generic /discover.
+    // 4. Backfill using TMDB /recommendations for the seed title before generic /discover.
+    final MediaKey? recSeedKey = request.similarToKey ??
+        (directResults.isNotEmpty
+            ? MediaKey(directResults.first.mediaType, directResults.first.tmdbId)
+            : null);
     if (verified.length < 4 &&
-        directResults.isNotEmpty &&
+        recSeedKey != null &&
         tmdbApiKey.trim().isNotEmpty) {
-      final seed = directResults.first;
-      final similar = await _tmdb.fetchRecommendations(
+      final rawSimilar = await _tmdb.fetchRecommendations(
         apiKey: tmdbApiKey,
-        mediaType: seed.mediaType,
-        tmdbId: seed.tmdbId,
+        mediaType: recSeedKey.mediaType,
+        tmdbId: recSeedKey.tmdbId,
         contentLanguage: contentLang,
       );
+      final similar = (!request.guestMode && profile.preferences.personalized)
+          ? _rankByUserTaste(rawSimilar, profile, library)
+          : rawSimilar;
       for (final item in similar) {
         if (verified.length >= 8) break;
         if (request.mediaTypeFilter != null &&
@@ -456,5 +464,55 @@ class DiscoveryService {
       case null:
         return const [];
     }
+  }
+
+  /// Reorders TMDB recommendations by profile favorite genres and positive/negative history.
+  List<TmdbSearchCandidate> _rankByUserTaste(
+    List<TmdbSearchCandidate> items,
+    UserProfile profile,
+    List<LibraryEntry> library,
+  ) {
+    if (items.length < 2) return items;
+    final genreAffinity = <int, int>{};
+    for (final gid in profile.preferences.favoriteGenres) {
+      genreAffinity[gid] = (genreAffinity[gid] ?? 0) + 3;
+    }
+    for (final entry in library) {
+      if (entry.isDeleted) continue;
+      final rating = entry.userRating;
+      final int delta;
+      if ((rating ?? 0) >= 8 || entry.sentiment == Sentiment.liked) {
+        delta = 2;
+      } else if (rating == 7) {
+        delta = 1;
+      } else if ((rating != null && rating <= 4) ||
+          entry.sentiment == Sentiment.disliked) {
+        delta = -2;
+      } else {
+        delta = 0;
+      }
+      if (delta == 0) continue;
+      for (final gid in entry.genreIds) {
+        genreAffinity[gid] = (genreAffinity[gid] ?? 0) + delta;
+      }
+    }
+    if (genreAffinity.isEmpty) return items;
+
+    int scoreOf(TmdbSearchCandidate item) {
+      var score = 0;
+      for (final gid in item.genreIds) {
+        score += genreAffinity[gid] ?? 0;
+      }
+      return score;
+    }
+
+    final indexed = <(int idx, int score, TmdbSearchCandidate item)>[
+      for (var i = 0; i < items.length; i++) (i, scoreOf(items[i]), items[i]),
+    ];
+    indexed.sort((a, b) {
+      final cmp = b.$2.compareTo(a.$2);
+      return cmp != 0 ? cmp : a.$1.compareTo(b.$1);
+    });
+    return [for (final row in indexed) row.$3];
   }
 }

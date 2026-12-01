@@ -20,24 +20,52 @@ class DiscoveryTab extends ConsumerStatefulWidget {
 
 class _DiscoveryTabState extends ConsumerState<DiscoveryTab> {
   final _promptController = TextEditingController();
+  final _scrollController = ScrollController();
   EveningPreset? _selectedPreset;
   MediaType? _typeFilter;
   bool _autoLoadedOnce = false;
+  int _lastSyncedRevision = 0;
+  DiscoveryRequest? _activeSimilarSeed;
+
+  @override
+  void initState() {
+    super.initState();
+    final initState = ref.read(appControllerProvider);
+    if (initState.discoveryRevision > 0 &&
+        initState.activeDiscoveryRequest != null) {
+      _applySyncedRequest(initState.discoveryRevision, initState.activeDiscoveryRequest!);
+    }
+  }
+
+  void _applySyncedRequest(int revision, DiscoveryRequest req) {
+    _lastSyncedRevision = revision;
+    _promptController.text = req.prompt;
+    _selectedPreset = req.preset;
+    _typeFilter = req.mediaTypeFilter;
+    _activeSimilarSeed = req.isSimilarMode ? req : null;
+    _autoLoadedOnce = false;
+  }
 
   @override
   void dispose() {
     _promptController.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
   Future<void> _runPick({bool different = false}) async {
     _autoLoadedOnce = false;
+    final seed = _activeSimilarSeed;
     await ref.read(appControllerProvider.notifier).runDiscovery(
           DiscoveryRequest(
             prompt: _promptController.text,
             preset: _selectedPreset,
             mediaTypeFilter: _typeFilter,
             different: different,
+            similarToKey: seed?.similarToKey,
+            similarToTitle: seed?.similarToTitle ?? '',
+            similarToOriginalTitle: seed?.similarToOriginalTitle ?? '',
+            similarToYear: seed?.similarToYear,
           ),
         );
   }
@@ -59,7 +87,10 @@ class _DiscoveryTabState extends ConsumerState<DiscoveryTab> {
       return;
     }
     if (spoken.isNotEmpty) {
-      _promptController.text = spoken;
+      setState(() {
+        _promptController.text = spoken;
+        _activeSimilarSeed = null;
+      });
       await _runPick();
     }
   }
@@ -69,6 +100,21 @@ class _DiscoveryTabState extends ConsumerState<DiscoveryTab> {
     final state = ref.watch(appControllerProvider);
     final s = state.strings;
 
+    ref.listen<AppControllerState>(appControllerProvider, (prev, next) {
+      if (next.discoveryRevision != _lastSyncedRevision &&
+          next.activeDiscoveryRequest != null) {
+        setState(() {
+          _applySyncedRequest(
+            next.discoveryRevision,
+            next.activeDiscoveryRequest!,
+          );
+        });
+        if (_scrollController.hasClients) {
+          _scrollController.jumpTo(0);
+        }
+      }
+    });
+
     // Single auto-fetch when the visible batch has been completely triaged.
     if (!_autoLoadedOnce &&
         !state.isPicking &&
@@ -76,6 +122,7 @@ class _DiscoveryTabState extends ConsumerState<DiscoveryTab> {
         state.recentShownIds.isNotEmpty &&
         state.tmdbKey.isNotEmpty) {
       _autoLoadedOnce = true;
+      final seed = _activeSimilarSeed;
       Future.microtask(() {
         if (!mounted) return;
         ref.read(appControllerProvider.notifier).runDiscovery(
@@ -84,12 +131,17 @@ class _DiscoveryTabState extends ConsumerState<DiscoveryTab> {
                 preset: _selectedPreset,
                 mediaTypeFilter: _typeFilter,
                 different: true,
+                similarToKey: seed?.similarToKey,
+                similarToTitle: seed?.similarToTitle ?? '',
+                similarToOriginalTitle: seed?.similarToOriginalTitle ?? '',
+                similarToYear: seed?.similarToYear,
               ),
             );
       });
     }
 
     return ListView(
+      controller: _scrollController,
       padding: const EdgeInsets.all(16),
       children: [
         TextField(
@@ -97,12 +149,30 @@ class _DiscoveryTabState extends ConsumerState<DiscoveryTab> {
           minLines: 1,
           maxLines: 3,
           textInputAction: TextInputAction.search,
+          onChanged: (value) {
+            setState(() {
+              if (_activeSimilarSeed != null &&
+                  value.trim() != _activeSimilarSeed!.prompt.trim()) {
+                _activeSimilarSeed = null;
+              }
+            });
+          },
           onSubmitted: (_) => _runPick(),
           decoration: InputDecoration(
             hintText: s.t('pick_prompt_hint'),
             suffixIcon: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (_promptController.text.isNotEmpty)
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: state.isPicking
+                        ? null
+                        : () => setState(() {
+                              _promptController.clear();
+                              _activeSimilarSeed = null;
+                            }),
+                  ),
                 IconButton(
                   tooltip: s.t('voice_input_tooltip'),
                   icon: const Icon(Icons.mic_none),

@@ -1005,4 +1005,277 @@ void main() {
     );
     expect(timeoutCalls, 2);
   });
+
+  test('Similar mode builds taste-aware prompt payload and excludes seed from AI and TMDB fallback', () async {
+    final profile = UserProfile(
+      id: 'main',
+      name: 'Головний',
+      preferences: ProfilePreferences(
+        contentLanguage: 'ru',
+        favoriteGenres: const [878, 53],
+        excludedGenres: const [27], // Exclude Horror
+      ),
+    );
+    final library = [
+      LibraryEntry(
+        profileId: 'main',
+        mediaType: MediaType.movie,
+        tmdbId: 155,
+        title: 'Темный рыцарь',
+        originalTitle: 'The Dark Knight',
+        year: 2008,
+        genreIds: const [28, 80],
+        status: WatchStatus.watched,
+        userRating: 9,
+        sentiment: Sentiment.liked,
+      ),
+      LibraryEntry(
+        profileId: 'main',
+        mediaType: MediaType.movie,
+        tmdbId: 999,
+        title: 'Скучный фильм',
+        originalTitle: 'Boring Movie',
+        year: 2015,
+        genreIds: const [10749],
+        status: WatchStatus.watched,
+        userRating: 3,
+        sentiment: Sentiment.disliked,
+      ),
+    ];
+
+    final payload = GeminiClient.buildCompactPromptPayload(
+      request: DiscoveryRequest(
+        prompt: 'Похожие на «Начало (2010)»',
+        mediaTypeFilter: MediaType.movie,
+        similarToKey: MediaKey(MediaType.movie, 27205),
+        similarToTitle: 'Начало',
+        similarToOriginalTitle: 'Inception',
+        similarToYear: 2010,
+      ),
+      profile: profile,
+      library: library,
+      recentShownLabels: const [],
+    );
+
+    expect(payload['similarTo'], {
+      'title': 'Начало',
+      'originalTitle': 'Inception',
+      'year': 2010,
+      'mediaType': 'movie',
+    });
+    expect(payload['favoriteGenres'], containsAll(['Science Fiction', 'Thriller']));
+    expect((payload['doNotRecommend'] as List).first, 'Inception (2010)');
+    expect((payload['preferences'] as List).length, 2);
+
+    // 1) AI mode: verify direct catalog search is skipped and seed is excluded even if AI returns it
+    final pathsCalled = <String>[];
+    String? geminiPromptBody;
+    final mockAiHttp = MockClient((req) async {
+      pathsCalled.add(req.url.path);
+      if (req.url.host == 'generativelanguage.googleapis.com') {
+        geminiPromptBody = req.body;
+        return http.Response.bytes(
+          utf8.encode(jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {
+                      'text': jsonEncode({
+                        'recommendations': [
+                          {
+                            'title': 'Начало',
+                            'original_title': 'Inception',
+                            'year': 2010,
+                            'media_type': 'movie',
+                            'genre': 'Sci-Fi',
+                            'reason': 'Сам фильм-источник должен быть исключён',
+                          },
+                          {
+                            'title': 'Остров проклятых',
+                            'original_title': 'Shutter Island',
+                            'year': 2010,
+                            'media_type': 'movie',
+                            'genre': 'Thriller',
+                            'reason': 'Атмосферный триллер с неожиданным финалом',
+                          },
+                        ],
+                      }),
+                    }
+                  ],
+                },
+              }
+            ],
+          })),
+          200,
+          headers: const {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      if (req.url.path == '/3/search/movie') {
+        final q = req.url.queryParameters['query'] ?? '';
+        if (q == 'Inception') {
+          return http.Response.bytes(
+            utf8.encode(jsonEncode({
+              'results': [
+                {
+                  'id': 27205,
+                  'title': 'Начало',
+                  'original_title': 'Inception',
+                  'release_date': '2010-07-16',
+                  'genre_ids': [28, 878],
+                  'vote_average': 8.4,
+                },
+              ],
+            })),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response.bytes(
+          utf8.encode(jsonEncode({
+            'results': [
+              {
+                'id': 11324,
+                'title': 'Остров проклятых',
+                'original_title': 'Shutter Island',
+                'release_date': '2010-02-18',
+                'genre_ids': [18, 53],
+                'vote_average': 8.2,
+              },
+            ],
+          })),
+          200,
+          headers: const {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      if (req.url.path == '/3/movie/27205/recommendations' ||
+          req.url.path == '/3/discover/movie') {
+        return http.Response('{"results":[]}', 200);
+      }
+      return http.Response('{"results":[]}', 200);
+    });
+
+    final httpClient = StarFilmHttpClient(client: mockAiHttp);
+    final discoveryAi = DiscoveryService(
+      gemini: GeminiClient(httpClient),
+      tmdb: TmdbClient(httpClient),
+    );
+    final aiRes = await discoveryAi.recommend(
+      tmdbApiKey: 'tmdb_ok',
+      geminiApiKey: 'AIzaTest',
+      geminiModel: 'gemini-3.5-flash-lite',
+      request: DiscoveryRequest(
+        prompt: 'Похожие на «Начало (2010)»',
+        mediaTypeFilter: MediaType.movie,
+        similarToKey: MediaKey(MediaType.movie, 27205),
+        similarToTitle: 'Начало',
+        similarToOriginalTitle: 'Inception',
+        similarToYear: 2010,
+      ),
+      profile: profile,
+      library: library,
+      recentShownIds: const {},
+      recentShownLabels: const [],
+    );
+
+    expect(aiRes.fallbackReason, isNull);
+    expect(aiRes.usedFallback, isFalse);
+    expect(geminiPromptBody, contains('similarTo'));
+    expect(geminiPromptBody, contains('preferences'));
+    // Direct /3/search/tv should never run in similar movie mode, nor direct lookup of prompt
+    expect(pathsCalled.contains('/3/search/tv'), isFalse);
+    expect(aiRes.cards.map((c) => c.tmdbId), [11324]);
+
+    // 2) Fallback mode (no AI key): fetches /3/movie/27205/recommendations & ranks by user taste
+    final fallbackPaths = <String>[];
+    final mockFallbackHttp = MockClient((req) async {
+      fallbackPaths.add(req.url.path);
+      if (req.url.path == '/3/movie/27205/recommendations') {
+        return http.Response.bytes(
+          utf8.encode(jsonEncode({
+            'results': [
+              {
+                'id': 27205, // seed itself -> must be excluded
+                'title': 'Начало',
+                'original_title': 'Inception',
+                'release_date': '2010-07-16',
+                'genre_ids': [28, 878],
+                'vote_average': 8.4,
+              },
+              {
+                'id': 501, // Romance (disliked 3/10 genre 10749) -> lower taste score
+                'title': 'Романтика',
+                'original_title': 'Romance',
+                'release_date': '2012-01-01',
+                'genre_ids': [10749],
+                'vote_average': 7.5,
+              },
+              {
+                'id': 502, // Horror (excluded genre 27) -> filtered out
+                'title': 'Ужастик',
+                'original_title': 'Scary Film',
+                'release_date': '2013-01-01',
+                'genre_ids': [27],
+                'vote_average': 7.2,
+              },
+              {
+                'id': 503, // Sci-Fi + Thriller + Action (favorite + liked genres) -> ranked #1
+                'title': 'Интерстеллар',
+                'original_title': 'Interstellar',
+                'release_date': '2014-11-05',
+                'genre_ids': [878, 53, 28],
+                'vote_average': 8.5,
+              },
+            ],
+          })),
+          200,
+        );
+      }
+      if (req.url.path == '/3/discover/movie') {
+        return http.Response.bytes(
+          utf8.encode(jsonEncode({
+            'results': [
+              {
+                'id': 504,
+                'title': 'Престиж',
+                'original_title': 'The Prestige',
+                'release_date': '2006-10-20',
+                'genre_ids': [53],
+                'vote_average': 8.2,
+              },
+            ],
+          })),
+          200,
+        );
+      }
+      return http.Response('{"results":[]}', 200);
+    });
+
+    final fbHttp = StarFilmHttpClient(client: mockFallbackHttp);
+    final discoveryFb = DiscoveryService(
+      gemini: GeminiClient(fbHttp),
+      tmdb: TmdbClient(fbHttp),
+    );
+    final fbRes = await discoveryFb.recommend(
+      tmdbApiKey: 'tmdb_ok',
+      geminiApiKey: '',
+      geminiModel: 'gemini-3.5-flash-lite',
+      request: DiscoveryRequest(
+        prompt: 'Похожие на «Начало (2010)»',
+        mediaTypeFilter: MediaType.movie,
+        similarToKey: MediaKey(MediaType.movie, 27205),
+        similarToTitle: 'Начало',
+        similarToOriginalTitle: 'Inception',
+        similarToYear: 2010,
+      ),
+      profile: profile,
+      library: library,
+      recentShownIds: const {},
+      recentShownLabels: const [],
+    );
+
+    expect(fbRes.usedFallback, isTrue);
+    expect(fallbackPaths, contains('/3/movie/27205/recommendations'));
+    expect(fbRes.cards.map((c) => c.tmdbId).toList(), [503, 501, 504]);
+  });
 }

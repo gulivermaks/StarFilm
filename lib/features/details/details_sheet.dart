@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -571,6 +573,30 @@ class _MediaDetailsSheetState extends ConsumerState<MediaDetailsSheet> {
                 ),
               ],
             ],
+          ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: title.trim().isEmpty && originalTitle.trim().isEmpty
+                ? null
+                : () {
+                    final notifier = ref.read(appControllerProvider.notifier);
+                    Navigator.of(context).maybePop();
+                    unawaited(
+                      notifier.findSimilarTo(
+                        mediaType: widget.mediaType,
+                        tmdbId: widget.tmdbId,
+                        title: title,
+                        originalTitle: originalTitle,
+                        year: year,
+                      ),
+                    );
+                  },
+            icon: const Icon(Icons.auto_awesome, color: StarFilmColors.lime),
+            label: Text(
+              s.t('find_similar'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
           const SizedBox(height: 14),
           // Collections selector

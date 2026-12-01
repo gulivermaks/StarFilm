@@ -19,6 +19,10 @@ class DiscoveryRequest {
     this.maxMinutes,
     this.guestMode = false,
     this.different = false,
+    this.similarToKey,
+    this.similarToTitle = '',
+    this.similarToOriginalTitle = '',
+    this.similarToYear,
   });
 
   final String prompt;
@@ -27,6 +31,13 @@ class DiscoveryRequest {
   final int? maxMinutes;
   final bool guestMode;
   final bool different;
+  final MediaKey? similarToKey;
+  final String similarToTitle;
+  final String similarToOriginalTitle;
+  final int? similarToYear;
+
+  bool get isSimilarMode =>
+      similarToKey != null || similarToTitle.trim().isNotEmpty;
 }
 
 class GeminiCandidate {

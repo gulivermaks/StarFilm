@@ -247,6 +247,8 @@ class AppStrings {
       'reset_filters': 'Скинути фільтри',
       'pick_ai_no_key': 'AI-ключ не налаштовано — показано підбір TMDB.',
       'pick_ai_fallback_reason': 'AI тимчасово недоступний ({reason}) — показано підбір TMDB.',
+      'find_similar': 'Знайти схожі',
+      'similar_to_prompt': 'Схожі на «{title}»',
     },
     'ru': {
       'app_name': 'StarFilm',
@@ -482,6 +484,8 @@ class AppStrings {
       'reset_filters': 'Сбросить фильтры',
       'pick_ai_no_key': 'AI-ключ не настроен — показан подбор TMDB.',
       'pick_ai_fallback_reason': 'AI временно недоступен ({reason}) — показан подбор TMDB.',
+      'find_similar': 'Найти похожие',
+      'similar_to_prompt': 'Похожие на «{title}»',
     },
     'en': {
       'app_name': 'StarFilm',
@@ -717,6 +721,8 @@ class AppStrings {
       'reset_filters': 'Reset filters',
       'pick_ai_no_key': 'No AI key configured — showing TMDB picks.',
       'pick_ai_fallback_reason': 'AI temporarily unavailable ({reason}) — showing TMDB picks.',
+      'find_similar': 'Find similar',
+      'similar_to_prompt': 'Similar to "{title}"',
     },
   };
 }
